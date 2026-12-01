@@ -249,7 +249,7 @@ def run_cycle(
     finally:
         _LOCK.release()
     if notify is not None and result.message:
-        _notify_result(result, notify)
+        broadcast(result.message, repo, settings, notify)
     return result
 
 
@@ -274,8 +274,9 @@ def _run_cycle_locked(
     notes: list[str] = []
     result = CycleResult(run_id=run_id, trigger=trigger, session=session)
 
-    subscribers = _load_subscribers(factor, only_chat_id, notes)
-    if not subscribers:
+    subscribers = _load_subscribers(factor, notes)
+    audience = _message_chats(repo, settings)
+    if not subscribers and not audience:
         result.rejection_reason = "no_subscribers"
         _finish(result, repo, settings, now, None, None, None, None, notes)
         return result
@@ -385,9 +386,11 @@ def _run_cycle_locked(
         "calendar": calendar,
         "calendar_note": calendar_note,
         "open_positions": [_public_position(row) for row in positions],
-        "min_rr": min(sub.min_rr for sub in subscribers),
-        "max_lots": min(sub.max_volume_lots for sub in subscribers),
-        "daily_loss_cap": min(sub.daily_loss_cap_usd for sub in subscribers),
+        "min_rr": min((sub.min_rr for sub in subscribers), default=settings.min_rr),
+        "max_lots": min((sub.max_volume_lots for sub in subscribers), default=settings.max_volume_lots),
+        "daily_loss_cap": min(
+            (sub.daily_loss_cap_usd for sub in subscribers), default=settings.max_daily_loss_usd
+        ),
         "accounts": [
             {
                 "account_id": sub.account_id,
@@ -421,6 +424,8 @@ def _run_cycle_locked(
         result.reasoning = decision.reasoning
         result.confidence = decision.confidence
         subscriber_results: list[dict[str, Any]] = []
+        if not subscribers:
+            _broadcast_only(result, decision, price, notes)
         for sub in subscribers:
             account_positions = books.get(sub.account_id, [])
             account_closed = [
@@ -449,30 +454,32 @@ def _run_cycle_locked(
                 order_payload = applied["order_payload"]
             if applied.get("factor_result"):
                 factor_result = applied["factor_result"]
-        result.subscriber_results = subscriber_results
-        placed = [row for row in subscriber_results if row.get("placed")]
-        managed = [
-            row for row in subscriber_results if row.get("final_decision") == "manage_only"
-        ]
-        if placed:
-            result.final_decision = decision.action
-            result.factor_result = placed[0].get("factor_result")
-        elif managed:
-            result.final_decision = "manage_only"
-        else:
-            result.final_decision = "none"
-            reasons = [row.get("rejection_reason") for row in subscriber_results if row.get("rejection_reason")]
-            if reasons:
-                result.rejection_reason = reasons[0]
-            elif trigger == "telegram_order" and decision.action == "none":
-                result.rejection_reason = "ai_refused"
+        if subscribers:
+            result.subscriber_results = subscriber_results
+            placed = [row for row in subscriber_results if row.get("placed")]
+            managed = [
+                row for row in subscriber_results if row.get("final_decision") == "manage_only"
+            ]
+            if placed:
+                result.final_decision = decision.action
+                result.factor_result = placed[0].get("factor_result")
+            elif managed:
+                result.final_decision = "manage_only"
+            else:
+                result.final_decision = "none"
+                reasons = [row.get("rejection_reason") for row in subscriber_results if row.get("rejection_reason")]
+                if reasons:
+                    result.rejection_reason = reasons[0]
+                elif trigger == "telegram_order" and decision.action == "none":
+                    result.rejection_reason = "ai_refused"
         alerts = sorted(decision.alert_levels, key=lambda level: abs(level.price - price))
         repo.replace_alerts(
             [{"price": level.price, "type": level.type} for level in alerts[: settings.max_alerts]],
             run_id,
         )
 
-    result.order_payload = order_payload
+    if order_payload is not None:
+        result.order_payload = order_payload
     result.manage_result = manage_result
     _finish(
         result,
@@ -711,11 +718,11 @@ def _num(value: object) -> float | None:
 
 def _load_subscribers(
     factor: Any,
-    only_chat_id: str | None,
     notes: list[str],
     *,
     pause: Callable[[float], None] | None = None,
 ) -> list[Subscriber]:
+    """Factor accounts that can receive an order. A Telegram chat is not an account."""
     wait = pause or time.sleep
     raw = None
     error: Exception | None = None
@@ -740,16 +747,64 @@ def _load_subscribers(
             found.append(parse_subscriber(row))
         except (KeyError, TypeError, ValueError):
             continue
-    if only_chat_id:
-        wanted = str(only_chat_id)
-        matched = [sub for sub in found if sub.telegram_chat_id == wanted]
-        if matched:
-            return matched
-        # /order is allowed from one chat. That chat is often not the chat
-        # stored on the Factor account, which is only where notes are sent.
-        if found:
-            notes.append("order_chat_unlinked")
     return found
+
+
+def _message_chats(repo: Any, settings: Settings) -> list[str]:
+    """Owner chat plus chats that sent /subscribe. Factor chats are not included."""
+    found: list[str] = []
+    try:
+        found.extend(str(chat) for chat in repo.telegram_chats() or [] if chat)
+    except Exception:
+        pass
+    if settings.telegram_chat_id:
+        found.append(str(settings.telegram_chat_id))
+    seen: set[str] = set()
+    chats: list[str] = []
+    for chat in found:
+        if chat in seen:
+            continue
+        seen.add(chat)
+        chats.append(chat)
+    return chats
+
+
+def broadcast(text: str, repo: Any, settings: Settings, notify: Callable[..., None]) -> None:
+    chats = _message_chats(repo, settings)
+    if not chats:
+        try:
+            notify(text)
+        except TypeError:
+            notify(text, None)
+        except Exception:
+            pass
+        return
+    for chat in chats:
+        try:
+            notify(text, chat)
+        except TypeError:
+            notify(text)
+            return
+        except Exception:
+            continue
+
+
+def _broadcast_only(result: CycleResult, decision: Decision, price: float, notes: list[str]) -> None:
+    """The model ran for the message audience. No Factor account is sent an order."""
+    result.final_decision = decision.action
+    if any(note.startswith("subscribers_unavailable:") for note in notes):
+        result.rejection_reason = "subscribers_unavailable"
+    elif decision.action != "none":
+        result.rejection_reason = "no_trading_accounts"
+    if decision.action == "none" or decision.side is None:
+        return
+    entry = decision.entry_price if decision.entry_price is not None else price
+    result.order_payload = {
+        "side": decision.side,
+        "entry_price": entry,
+        "stop_loss": decision.stop_loss,
+        "take_profit": decision.take_profit,
+    }
 
 
 def _apply_subscriber(
@@ -1223,7 +1278,7 @@ def status_text(settings: Settings, repo: Any, factor: Any, now: datetime | None
 
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     try:
-        subscribers = _load_subscribers(factor, None, [])
+        subscribers = _load_subscribers(factor, [])
     except Exception:
         subscribers = []
     gate = {
@@ -1258,7 +1313,7 @@ def run_daily_summary(
     start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     text = format_daily(repo.runs_since(start), repo.closed_today(now))
     if notify:
-        notify(text)
+        broadcast(text, repo, settings, notify)
     return text
 
 
@@ -1306,7 +1361,7 @@ def run_weekly_review(
     repo.insert_review(row)
     text = "AI-GOLD week\n" + row["summary"]
     if notify:
-        notify(text)
+        broadcast(text, repo, settings, notify)
     return row
 
 

@@ -97,13 +97,18 @@ Price alerts are checked every 60 seconds while gold is open. A cross starts one
 
 ## Telegram
 
-Pushes: each cycle, orders and modifications, the daily summary, the weekly review. An order sent to Factor includes the side, entry, stop, target, and confidence.
+Pushes go to `TELEGRAM_CHAT_ID` and to every chat that sends `/subscribe`. The list is `ai_telegram_subscribers` in the same database as the other `ai_` tables. Run `sql/004_telegram_subscribers.sql` once. A subscription is not a Factor account and does not place an order.
 
-Commands, only from `TELEGRAM_CHAT_ID`:
+An order sent to Factor includes the side, entry, stop, target, and confidence. The same note goes to the message list. With no Factor account, the cycle still sends the decision and does not send an order.
 
-- `/status` — trading flag, Factor mode, pref, kill switch, oldest candle, last run, open positions, next slot. Places nothing.
-- `/order` — runs a cycle that must open a trade from the current analysis, sized for 1–2 hours. Risk rules still apply. A second command while a cycle is running gets `busy`.
-- `/ai your question` — answers from the current book and the last 10 questions and answers in this chat. Places nothing. Same chat as `/order`.
+Commands:
+
+- `/subscribe` — this chat starts receiving cycle notes, the daily summary, and the weekly review.
+- `/unsubscribe` — this chat stops receiving them.
+- `/status` — trading flag, Factor mode, pref, kill switch, oldest candle, last run, open positions, next slot. A subscribed chat, or `TELEGRAM_CHAT_ID`, can ask. Places nothing.
+- `/order` — owner chat only. Runs a cycle that must open a trade from the current analysis, sized for 1–2 hours, on the Factor accounts. Risk rules still apply. A second command while a cycle is running gets `busy`.
+- `/ai your question` — owner chat only. Answers from the current book and the last 10 questions and answers in this chat. Places nothing.
+- `/stop` and `/resume` — owner chat only. `/stop` flattens the AI book.
 
 ## Environment
 

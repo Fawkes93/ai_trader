@@ -40,6 +40,7 @@ def start_bot(
     on_order: Callable[[str], str],
     on_start: Callable[[str, str], str],
     on_subscribe: Callable[[str, str | None], str],
+    on_unsubscribe: Callable[[str], str],
     on_stop: Callable[[str], str],
     on_resume: Callable[[str], str],
     on_ai: Callable[[str, str], str],
@@ -116,6 +117,13 @@ def start_bot(
         text = await _in_thread(lambda: on_subscribe(chat_id, account_id))
         await update.message.reply_text(text[:4000])
 
+    async def unsubscribe(update, context) -> None:
+        chat_id = _chat(update)
+        if not chat_id:
+            return
+        text = await _in_thread(lambda: on_unsubscribe(chat_id))
+        await update.message.reply_text(text[:4000])
+
     async def start(update, context) -> None:
         chat_id = _chat(update)
         if not chat_id:
@@ -130,6 +138,7 @@ def start_bot(
     app = Application.builder().token(settings.telegram_bot_token).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("subscribe", subscribe))
+    app.add_handler(CommandHandler("unsubscribe", unsubscribe))
     app.add_handler(CommandHandler("status", status))
     app.add_handler(CommandHandler("order", order))
     app.add_handler(CommandHandler("stop", stop))

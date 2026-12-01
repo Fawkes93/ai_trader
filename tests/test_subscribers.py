@@ -168,6 +168,65 @@ def test_no_subscribers_skips_the_model():
     assert factor.orders == []
 
 
+def test_message_audience_runs_without_a_factor_account():
+    series = _bars()
+    price = series[-1].close
+    repo = MemoryRepo()
+    repo.add_telegram_chat(555)
+    factor = StubFactor()
+    factor.subscribers = []
+    sent: list[tuple] = []
+
+    result = run_cycle(
+        settings=Settings(trading_enabled=True, x_handles=(), telegram_chat_id="222"),
+        repo=repo,
+        factor=factor,
+        now=datetime(2026, 10, 21, 13, tzinfo=timezone.utc),
+        trigger="schedule",
+        decide=lambda *a, **k: _decision(price, volume=0.01),
+        cot_fetch=lambda: None,
+        candles=series,
+        notify=lambda text, chat=None: sent.append((chat, text)),
+    )
+    assert factor.orders == []
+    assert result.final_decision == "market"
+    assert result.rejection_reason == "no_trading_accounts"
+    assert [chat for chat, _text in sent] == ["555", "222"]
+    assert "entry" in sent[0][1]
+    assert "sl" in sent[0][1]
+    assert "tp" in sent[0][1]
+    assert "confidence 80" in sent[0][1]
+    assert "rejected no_trading_accounts" in sent[0][1]
+
+
+def test_order_note_goes_to_the_message_list_not_the_factor_chat():
+    series = _bars()
+    price = series[-1].close
+    repo = MemoryRepo()
+    repo.add_telegram_chat(555)
+    factor = StubFactor()
+    row = _sub(22, 0.01)
+    row["telegram_chat_id"] = "999"
+    factor.subscribers = [row]
+    sent: list[tuple] = []
+    run_cycle(
+        settings=Settings(trading_enabled=True, x_handles=()),
+        repo=repo,
+        factor=factor,
+        now=datetime(2026, 10, 21, 13, tzinfo=timezone.utc),
+        trigger="schedule",
+        decide=lambda *a, **k: _decision(price, volume=0.01),
+        cot_fetch=lambda: None,
+        candles=series,
+        notify=lambda text, chat=None: sent.append((chat, text)),
+    )
+    assert [call["payload"]["account_id"] for call in factor.orders] == [22]
+    assert [chat for chat, _text in sent] == ["555"]
+    assert "999" not in sent[0][1]
+    assert "entry" in sent[0][1]
+    assert "confidence 80" in sent[0][1]
+
+
 class _FlakySubscribers:
     def __init__(self, fail_times: int, rows: list[dict] | None = None) -> None:
         self.fail_times = fail_times
@@ -184,7 +243,7 @@ class _FlakySubscribers:
 def test_subscriber_query_retries_until_the_list_returns():
     factor = _FlakySubscribers(2, [_sub(11, 0.01)])
     notes: list[str] = []
-    found = _load_subscribers(factor, None, notes, pause=lambda _sec: None)
+    found = _load_subscribers(factor, notes, pause=lambda _sec: None)
     assert factor.calls == 3
     assert [item.account_id for item in found] == [11]
     assert notes == ["subscribers_retry:3"]
@@ -193,39 +252,29 @@ def test_subscriber_query_retries_until_the_list_returns():
 def test_subscriber_query_stops_after_three_failures():
     factor = _FlakySubscribers(5, [_sub(11, 0.01)])
     notes: list[str] = []
-    found = _load_subscribers(factor, None, notes, pause=lambda _sec: None)
+    found = _load_subscribers(factor, notes, pause=lambda _sec: None)
     assert factor.calls == 3
     assert found == []
     assert len(notes) == 1
     assert notes[0].startswith("subscribers_unavailable:")
 
 
-def test_order_chat_uses_the_account_when_the_link_is_a_different_chat():
-    rows = [_sub(48769858, 0.01)]
-    rows[0]["telegram_chat_id"] = 1828958308
-    factor = _FlakySubscribers(0, rows)
-    notes: list[str] = []
-    found = _load_subscribers(factor, "1288151831", notes, pause=lambda _sec: None)
-    assert [item.account_id for item in found] == [48769858]
-    assert notes == ["order_chat_unlinked"]
-
-
-def test_order_chat_stays_on_the_linked_account_when_several_match():
+def test_telegram_chat_does_not_select_a_factor_account():
     first = _sub(11, 0.01)
     second = _sub(22, 0.01)
     first["telegram_chat_id"] = "100"
     second["telegram_chat_id"] = "200"
     factor = _FlakySubscribers(0, [first, second])
     notes: list[str] = []
-    found = _load_subscribers(factor, "200", notes, pause=lambda _sec: None)
-    assert [item.account_id for item in found] == [22]
+    found = _load_subscribers(factor, notes, pause=lambda _sec: None)
+    assert [item.account_id for item in found] == [11, 22]
     assert notes == []
 
 
 def test_empty_subscriber_list_is_one_query():
     factor = _FlakySubscribers(0, [])
     notes: list[str] = []
-    found = _load_subscribers(factor, None, notes, pause=lambda _sec: None)
+    found = _load_subscribers(factor, notes, pause=lambda _sec: None)
     assert factor.calls == 1
     assert found == []
     assert notes == []

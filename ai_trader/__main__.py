@@ -20,7 +20,7 @@ from ai_trader.factor.client import build_factor
 from ai_trader.halt import apply_saved_halt, resume_trading, stop_trading
 from ai_trader.ai.client import chat_text
 from ai_trader.notify.chat import ChatLog, answer_chat, chat_log_path
-from ai_trader.notify.telegram import send_message, start_bot
+from ai_trader.notify.telegram import ORDER_CHAT_ID, send_message, start_bot
 from ai_trader.scheduler import DAILY_SUMMARY, WEEKLY_REVIEW, analysis_slots, poll_price_alerts
 
 
@@ -125,7 +125,17 @@ async def _serve(settings: Settings) -> None:
     alert_task = asyncio.create_task(alerts())
 
     if settings.telegram_bot_token:
+        def _can_read(chat_id: str) -> bool:
+            if chat_id == ORDER_CHAT_ID or chat_id == settings.telegram_chat_id:
+                return True
+            try:
+                return chat_id in set(repo.telegram_chats())
+            except Exception:
+                return False
+
         def on_status(chat_id: str) -> str:
+            if not _can_read(chat_id):
+                return "Send /subscribe to get AI trader messages in this chat."
             return status_text(settings, repo, factor)
 
         def on_order(chat_id: str) -> str:
@@ -140,14 +150,26 @@ async def _serve(settings: Settings) -> None:
             return result.message
 
         def on_start(code: str, chat_id: str) -> str:
-            return "Send /subscribe to link this chat to your Factor account."
+            return "Send /subscribe to get AI trader messages in this chat."
 
         def on_subscribe(chat_id: str, account_id: str | None) -> str:
-            from ai_trader.db.supabase import SupabaseRest
             from ai_trader.notify.subscribe import subscribe_chat
 
-            rest = SupabaseRest(settings.supabase_url, settings.supabase_key)
-            return subscribe_chat(rest, chat_id, account_id)
+            del account_id
+            try:
+                return subscribe_chat(repo, chat_id)
+            except Exception as exc:
+                print(f"subscribe failed: {exc}", flush=True)
+                return "Subscriber list is not ready. Run sql/004_telegram_subscribers.sql."
+
+        def on_unsubscribe(chat_id: str) -> str:
+            from ai_trader.notify.subscribe import unsubscribe_chat
+
+            try:
+                return unsubscribe_chat(repo, chat_id)
+            except Exception as exc:
+                print(f"unsubscribe failed: {exc}", flush=True)
+                return "Subscriber list is not ready. Run sql/004_telegram_subscribers.sql."
 
         def on_stop(chat_id: str) -> str:
             text = stop_trading(settings, factor)
@@ -178,6 +200,7 @@ async def _serve(settings: Settings) -> None:
             on_order=on_order,
             on_start=on_start,
             on_subscribe=on_subscribe,
+            on_unsubscribe=on_unsubscribe,
             on_stop=on_stop,
             on_resume=on_resume,
             on_ai=on_ai,
@@ -185,7 +208,7 @@ async def _serve(settings: Settings) -> None:
         await app.initialize()
         await app.start()
         await app.updater.start_polling()
-        print("telegram commands: /subscribe /status /order /ai /stop /resume", flush=True)
+        print("telegram commands: /subscribe /unsubscribe /status /order /ai /stop /resume", flush=True)
     else:
         print("telegram token or chat id missing — pushes and commands skipped", flush=True)
 

@@ -22,6 +22,7 @@ class MemoryRepo:
         self.sentiments: list[dict[str, Any]] = []
         self.reviews: list[dict[str, Any]] = []
         self.econ_rows: list[dict[str, Any]] = []
+        self.telegram_rows: list[dict[str, Any]] = []
         self.candles: list[Bar] = []
         self.outcomes: dict[str, dict[str, Any]] = {}
         self.gate = {
@@ -115,6 +116,25 @@ class MemoryRepo:
             if str(alert.get("id")) == alert_id:
                 alert["status"] = "hit"
                 alert["hit_at"] = now.isoformat()
+
+    def telegram_chats(self) -> list[str]:
+        return [
+            str(row["chat_id"])
+            for row in self.telegram_rows
+            if row.get("status", "active") == "active" and row.get("chat_id") is not None
+        ]
+
+    def add_telegram_chat(self, chat_id: int) -> None:
+        for row in self.telegram_rows:
+            if int(row["chat_id"]) == int(chat_id):
+                row["status"] = "active"
+                return
+        self.telegram_rows.append({"chat_id": int(chat_id), "status": "active"})
+
+    def remove_telegram_chat(self, chat_id: int) -> None:
+        for row in self.telegram_rows:
+            if int(row["chat_id"]) == int(chat_id):
+                row["status"] = "stopped"
 
     def latest_run(self) -> dict[str, Any] | None:
         return dict(self.runs[-1]) if self.runs else None
@@ -423,6 +443,37 @@ class SupabaseRepo:
                 "order": "created_at.asc",
                 "limit": "500",
             },
+        )
+
+    def telegram_chats(self) -> list[str]:
+        rows = self.rest.get(
+            "ai_telegram_subscribers",
+            {"select": "chat_id", "status": "eq.active", "limit": "500"},
+        )
+        return [str(row["chat_id"]) for row in rows if row.get("chat_id") is not None]
+
+    def add_telegram_chat(self, chat_id: int) -> None:
+        rows = self.rest.get(
+            "ai_telegram_subscribers",
+            {"select": "chat_id", "chat_id": f"eq.{int(chat_id)}", "limit": "1"},
+        )
+        if rows:
+            self.rest.update(
+                "ai_telegram_subscribers",
+                {"chat_id": f"eq.{int(chat_id)}"},
+                {"status": "active"},
+            )
+            return
+        self.rest.insert(
+            "ai_telegram_subscribers",
+            {"chat_id": int(chat_id), "status": "active"},
+        )
+
+    def remove_telegram_chat(self, chat_id: int) -> None:
+        self.rest.update(
+            "ai_telegram_subscribers",
+            {"chat_id": f"eq.{int(chat_id)}"},
+            {"status": "stopped"},
         )
 
     def insert_review(self, row: dict[str, Any]) -> None:
