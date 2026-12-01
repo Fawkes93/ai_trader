@@ -1,10 +1,12 @@
 """Entry and management checks.
 
 New entries are allowed in any open gold session, including Asia and the
-Sunday open. The daily loss cap is the budget. A market order is rejected
-while gold is closed. From Friday 21:00 UTC until Sunday 22:00 UTC a pending
-order is rejected too. The weekday 21:00–22:00 break still allows pending.
-/order skips the confidence floor and must keep take-profit inside a 1–2 hour distance.
+Sunday open. The daily loss cap covers losses already booked today, stop
+risk on open trades, and the stop on the order being checked. A market order
+is rejected while gold is closed. From Friday 21:00 UTC until Sunday 22:00 UTC
+a pending order is rejected too. The weekday 21:00–22:00 break still allows
+pending. /order skips the confidence floor and must keep take-profit inside
+a 1–2 hour distance.
 """
 
 from __future__ import annotations
@@ -219,12 +221,13 @@ def check_entry(decision: Decision, ctx: RiskContext) -> Check:
     open_count = sum(1 for row in ctx.positions if row.get("status") in (None, "open"))
     if open_count >= limits.max_open_positions:
         return Check(False, "max_positions")
-    if daily_loss_used(ctx) >= limits.max_daily_loss_usd:
-        return Check(False, "daily_loss")
 
     volume = resolve_volume(decision.volume, limits, ctx.equity, ctx.currency)
     if volume is None:
         return Check(False, "bad_volume")
+    new_risk = risk_usd(entry, stop, volume, settings.oz_per_lot)
+    if daily_loss_used(ctx) + new_risk > limits.max_daily_loss_usd + 1e-9:
+        return Check(False, "daily_loss")
     order_type = "market" if decision.action == "market" else pending_order_type(decision.side, entry, ctx.price)
     return Check(True, volume=volume, entry=entry, stop=stop, take_profit=target, order_type=order_type)
 

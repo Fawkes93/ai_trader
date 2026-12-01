@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -31,7 +32,7 @@ from ai_trader.data.market import (
     timeframe_path,
     weekend_closed,
 )
-from ai_trader.data.positions import normalize_position, pnl_usd
+from ai_trader.data.positions import normalize_position, pnl_usd, risk_usd
 from ai_trader.data.quote import latest_price
 from ai_trader.data.sentiment import should_refresh, unknown_sentiment
 from ai_trader.data.sr import build_zones, closest, entry_setup, nearest, price_location
@@ -47,6 +48,7 @@ from ai_trader.risk.checks import (
 from ai_trader.subscribers import Subscriber, parse_subscriber
 
 _LOCK = threading.Lock()
+_cot_block_until: datetime | None = None
 
 
 @dataclass
@@ -123,6 +125,72 @@ def default_cot_fetch() -> dict[str, Any] | None:
     return parse_gold_report(response.text)
 
 
+def _public_error(exc: BaseException | str) -> str:
+    """Status and a short message. Request URLs stay out of the log."""
+    response = getattr(exc, "response", None)
+    status = getattr(response, "status_code", None)
+    if isinstance(status, int):
+        return f"HTTP {status}"
+    text = exc if isinstance(exc, str) else str(exc)
+    text = re.sub(r"https?://\S+", "[url]", text)
+    text = re.sub(r"(?i)(api[_-]?key|apikey|token|key)=([^&\s\"']+)", r"\1=[redacted]", text)
+    return " ".join(text.split())[:180]
+
+
+def _run_context(
+    path: str,
+    location: str,
+    setup: str,
+    trends: dict[str, Any],
+    positions: list[dict[str, Any]],
+    confidence: float | None,
+) -> dict[str, Any]:
+    book = [
+        {
+            "position_id": str(row.get("position_id") or ""),
+            "side": row.get("side"),
+            "volume": row.get("volume"),
+        }
+        for row in positions
+    ]
+    book.sort(key=lambda item: item["position_id"])
+    return {
+        "path": path,
+        "location": location,
+        "setup": setup,
+        "trends": {
+            "monthly": trends.get("monthly"),
+            "weekly": trends.get("weekly"),
+            "daily": trends.get("daily"),
+            "h4": trends.get("h4"),
+            "h1": trends.get("h1"),
+        },
+        "confidence": confidence,
+        "open_positions": book,
+    }
+
+
+def _repeat_flat_alert(repo: Any, positions: list[dict[str, Any]], context: dict[str, Any]) -> bool:
+    """Skip the model when a flat book is still the same path, location, and setup."""
+    if positions:
+        return False
+    try:
+        last = repo.latest_run()
+    except Exception:
+        return False
+    if not last:
+        return False
+    sr = last.get("sr_levels") if isinstance(last.get("sr_levels"), dict) else {}
+    prev = sr.get("context") if isinstance(sr.get("context"), dict) else None
+    if not prev or prev.get("open_positions"):
+        return False
+    return (
+        prev.get("path") == context.get("path")
+        and prev.get("location") == context.get("location")
+        and prev.get("setup") == context.get("setup")
+    )
+
+
 def _note_model(context: dict[str, Any], notes: list[str], *, failed: bool) -> None:
     model = context.get("_model")
     if model != "gemini":
@@ -132,7 +200,7 @@ def _note_model(context: dict[str, Any], notes: list[str], *, failed: bool) -> N
         notes.append(note)
     error = context.get("_grok_error")
     if error and "grok_failed" not in " ".join(notes):
-        notes.append(f"grok_failed:{error}")
+        notes.append(f"grok_failed:{_public_error(error)}")
 
 
 def _as_decision(value: Any) -> Decision:
@@ -180,7 +248,7 @@ def _load_positions(
             raw = factor.list_positions(account_id)
         except Exception as exc:
             if notes is not None:
-                notes.append(f"positions_unavailable:{exc}")
+                notes.append(f"positions_unavailable:{_public_error(exc)}")
             rows = _rows_for_account(repo.open_positions(), account_id)
         else:
             rows = [normalize_position(item) for item in raw]
@@ -243,7 +311,7 @@ def run_cycle(
             trigger=trigger,
             final_decision="none",
             rejection_reason="cycle_error",
-            reasoning=str(exc)[:400],
+            reasoning=_public_error(exc)[:400],
         )
         result.message = format_cycle(result)
     finally:
@@ -296,7 +364,7 @@ def _run_cycle_locked(
     try:
         live = _live_price(quote_fetch(settings))
     except Exception as exc:
-        notes.append(f"quote_unavailable:{exc}")
+        notes.append(f"quote_unavailable:{_public_error(exc)}")
         live = None
     if live is not None:
         price = live
@@ -366,6 +434,12 @@ def _run_cycle_locked(
         sr_snapshot["nearest_support"],
         sr_snapshot["nearest_resistance"],
     )
+    setup = entry_setup(path, location, trends["daily"])
+    sr_snapshot["context"] = _run_context(path, location, setup, trends, positions, None)
+    if trigger == "alert" and _repeat_flat_alert(repo, positions, sr_snapshot["context"]):
+        result.final_decision = "none"
+        result.rejection_reason = "alert_unchanged"
+        return result
 
     context = {
         "symbol": settings.broker_symbol,
@@ -377,7 +451,7 @@ def _run_cycle_locked(
         "trends": trends,
         "path": path,
         "location": location,
-        "setup": entry_setup(path, location),
+        "setup": setup,
         "zones": zone_payload,
         "nearest_support": sr_snapshot["nearest_support"],
         "nearest_resistance": sr_snapshot["nearest_resistance"],
@@ -481,6 +555,8 @@ def _run_cycle_locked(
     if order_payload is not None:
         result.order_payload = order_payload
     result.manage_result = manage_result
+    if decision is not None:
+        sr_snapshot["context"]["confidence"] = decision.confidence
     _finish(
         result,
         repo,
@@ -524,7 +600,7 @@ def _recent_cycles(repo: Any, notes: list[str]) -> list[dict[str, Any]]:
     try:
         rows = repo.recent_runs(_RECENT_CYCLES)
     except Exception as exc:
-        notes.append(f"recent_runs_unavailable:{exc}")
+        notes.append(f"recent_runs_unavailable:{_public_error(exc)}")
         return []
     return [_compact_cycle(row) for row in rows or []]
 
@@ -558,7 +634,7 @@ def _recent_trades(repo: Any, oz: float, notes: list[str]) -> list[dict[str, Any
     try:
         rows = repo.recent_closed(_RECENT_TRADES)
     except Exception as exc:
-        notes.append(f"recent_trades_unavailable:{exc}")
+        notes.append(f"recent_trades_unavailable:{_public_error(exc)}")
         return []
     return [_compact_trade(row, oz) for row in rows or []]
 
@@ -651,7 +727,7 @@ def _fill_missing_exits(repo: Any, now: datetime, notes: list[str]) -> None:
     try:
         rows = repo.closed_missing_pnl(now - timedelta(days=_EXIT_LOOKBACK_DAYS))
     except Exception as exc:
-        notes.append(f"exit_backfill_unavailable:{exc}")
+        notes.append(f"exit_backfill_unavailable:{_public_error(exc)}")
         return
     for row in rows or []:
         position_id = str(row.get("broker_position_id") or row.get("position_id") or "")
@@ -678,7 +754,7 @@ def _lookup_exit(repo: Any, position_id: str, notes: list[str] | None) -> dict[s
         found = repo.order_outcome(position_id)
     except Exception as exc:
         if notes is not None:
-            notes.append(f"exit_lookup_failed:{exc}")
+            notes.append(f"exit_lookup_failed:{_public_error(exc)}")
         return {}
     return found or {}
 
@@ -737,7 +813,7 @@ def _load_subscribers(
             if attempt < _SUBSCRIBER_ATTEMPTS:
                 wait(_SUBSCRIBER_PAUSE_SEC)
     if error is not None:
-        notes.append(f"subscribers_unavailable:{error}")
+        notes.append(f"subscribers_unavailable:{_public_error(error)}")
         return []
     if attempt > 1:
         notes.append(f"subscribers_retry:{attempt}")
@@ -944,6 +1020,10 @@ def _apply_subscriber(
                         "order_type": entry.order_type,
                         "trigger": trigger,
                         "initial_stop": entry.stop,
+                        "initial_risk_usd": round(
+                            risk_usd(entry.entry, entry.stop, entry.volume, settings.oz_per_lot),
+                            2,
+                        ),
                     },
                 }
             )
@@ -1056,7 +1136,7 @@ def _load_calendar(
     try:
         rows = repo.econ_events(now - timedelta(hours=12), now + timedelta(days=7))
     except Exception as exc:
-        notes.append(f"calendar_unavailable:{exc}")
+        notes.append(f"calendar_unavailable:{_public_error(exc)}")
         return [], None
     events = select_events(rows or [], now)
     targets = lookup_targets(events, now)
@@ -1065,28 +1145,33 @@ def _load_calendar(
     try:
         note = str(calendar_fetch(settings, targets, now) or "").strip()
     except Exception as exc:
-        notes.append(f"calendar_browse_failed:{exc}")
+        notes.append(f"calendar_browse_failed:{_public_error(exc)}")
         return events, None
     return events, note[:800] or None
 
 
 def _refresh_cot(repo: Any, cot_fetch: Callable[[], Any], now: datetime, stale_days: int, notes: list[str]) -> dict | None:
+    global _cot_block_until
     latest = repo.latest_cot()
+    if _cot_block_until is not None and now < _cot_block_until:
+        return latest
     age = report_age_days(latest, now) if latest else None
     if latest and age is not None and age <= stale_days:
         return latest
     try:
         fresh = cot_fetch()
     except Exception as exc:
-        notes.append(f"cot_refresh_failed:{exc}")
+        _cot_block_until = now + timedelta(days=stale_days)
+        notes.append(f"cot_refresh_failed:{_public_error(exc)}")
         return latest
+    _cot_block_until = None
     if not fresh:
         notes.append("cot_missing")
         return latest
     try:
         repo.insert_cot(fresh)
     except Exception as exc:
-        notes.append(f"cot_store_failed:{exc}")
+        notes.append(f"cot_store_failed:{_public_error(exc)}")
     return fresh
 
 
@@ -1116,7 +1201,7 @@ def _refresh_sentiment(
         if _http_status(exc) == 402:
             notes.append("sentiment_unpaid")
             return _hold_sentiment(repo, latest, now)
-        notes.append(f"sentiment_refresh_failed:{exc}")
+        notes.append(f"sentiment_refresh_failed:{_public_error(exc)}")
         return latest
     if not fresh:
         return latest
@@ -1216,7 +1301,7 @@ def _finish(
             }
         )
     except Exception as exc:
-        result.reasoning = (result.reasoning + f" log_failed:{exc}")[:400]
+        result.reasoning = (result.reasoning + f" log_failed:{_public_error(exc)}")[:400]
 
 
 def question_context(settings: Settings, repo: Any, factor: Any) -> dict[str, Any]:
@@ -1230,11 +1315,11 @@ def question_context(settings: Settings, repo: Any, factor: Any) -> dict[str, An
             except (KeyError, TypeError, ValueError):
                 continue
     except Exception as exc:
-        notes.append(f"subscribers_unavailable:{exc}")
+        notes.append(f"subscribers_unavailable:{_public_error(exc)}")
     try:
         price = repo.latest_close()
     except Exception as exc:
-        notes.append(f"price_unavailable:{exc}")
+        notes.append(f"price_unavailable:{_public_error(exc)}")
         price = None
     positions: list[dict[str, Any]] = []
     accounts: list[dict[str, Any]] = []

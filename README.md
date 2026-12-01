@@ -29,11 +29,15 @@ Management in this version is leave, close, and move stop to breakeven. Trail an
 
 The path is the shared direction of the monthly and weekly trends. Daily, 4-hour, and 1-hour do not vote. A trend is up when the latest close is above both the average of the last 10 closes and an older close: three weeks back on the weekly chart, two months back on the monthly chart. Both checks have to agree, or the label is flat. The average is the plain mean of those closes. The current week and the current month are included, and their close is the latest 15-minute candle in that bucket.
 
-A sell is allowed when the path is down and price is in the top third between the nearest support and resistance. A buy is allowed when the path is up and price is in the bottom third. Otherwise the setup is none.
+A sell is allowed when the path is down, the daily trend is also down, and price is in the top third between the nearest support and resistance. A buy is allowed when the path is up, the daily trend is also up, and price is in the bottom third. A flat or opposite daily trend is not a setup. The 4-hour and 1-hour trends do not change it. Otherwise the setup is none.
 
-The calendar, COT, and X sentiment are context for the write-up, the stop, and the confidence score. They do not change the path or the setup. The calendar shows whether an event supports that path. A news day does not block a trade. X sentiment is the lean of recent posts from `X_HANDLES`. COT is the latest commercial net, managed-money net, and open interest. Confidence below 60 still rejects the order. `/order` skips that floor.
+The model may stand aside on a valid setup, for instance when price is already extended past the level. It should not stand aside only because recent cycles were flat, or because of the calendar or sentiment.
 
-Each cycle is stored in `ai_analysis_runs`, including a pass and a rejected order. The next cycle reads the last 10. That list does not change the path or the setup. The daily summary and the Saturday review read the same table.
+The calendar, COT, and X sentiment are context for the write-up, the stop, and the confidence score. They do not change the path or the setup. The calendar shows whether an event supports that path. A news day does not block a trade. X sentiment is the lean of recent posts from `X_HANDLES`. COT is the latest commercial net, managed-money net, and open interest. Confidence below 60 still rejects the order. `/order` skips that floor. The daily loss cap includes losses already booked today, stop risk on open trades, and the stop on the order being placed. A stop that would lose more than the room left under the cap is rejected.
+
+Each cycle is stored in `ai_analysis_runs`, including a pass and a rejected order. The support and resistance snapshot on that row includes the path, the location, the setup, and the monthly, weekly, daily, 4-hour, and 1-hour trends. The next cycle reads the last 10. That list does not change the path or the setup. The daily summary and the Saturday review read the same table.
+
+A price alert does not call the model when the book is flat and the path, location, and setup are unchanged since the last stored cycle. An open position still gets a call, so the stop can be managed.
 
 ## Setup
 
@@ -93,7 +97,7 @@ Sunday prep: 10:00, 16:00, 22:15 (just after the gold open).
 
 Daily summary: 21:10 Monday–Friday.
 
-Price alerts are checked every 60 seconds while gold is open. A cross starts one cycle, then waits 10 minutes before another alert cycle.
+Price alerts are checked every 60 seconds while gold is open. A cross starts one cycle, then waits 10 minutes before another alert cycle. A repeat of the same flat setup does not call the model.
 
 ## Telegram
 

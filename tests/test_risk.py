@@ -146,6 +146,25 @@ def test_weekend_rejects_market_and_pending():
     assert daily_pending.order_type == "limit"
 
 
+def test_the_new_stop_counts_against_the_daily_cap():
+    # 60 points at 0.01 lot is $60, over the $50 cap, with nothing booked yet.
+    wide = check_entry(
+        trade(stop_loss=2240, take_profit=2390),
+        ctx(WEDNESDAY_OVERLAP),
+    )
+    assert wide.reason == "daily_loss"
+    room = check_entry(
+        trade(),
+        ctx(WEDNESDAY_OVERLAP, closed_today=[{"realized_pnl": -40}]),
+    )
+    assert room.ok
+    tight = check_entry(
+        trade(),
+        ctx(WEDNESDAY_OVERLAP, closed_today=[{"realized_pnl": -47}]),
+    )
+    assert tight.reason == "daily_loss"
+
+
 def test_position_cap_daily_loss_and_kill_is_not_here():
     second = check_entry(
         trade(),

@@ -8,6 +8,7 @@ import httpx
 from ai_trader.cycle import (
     _fill_missing_exits,
     _load_positions,
+    _public_error,
     _recent_trades,
     _refresh_sentiment,
     default_cot_fetch,
@@ -187,11 +188,13 @@ def test_context_names_the_path_location_and_setup():
         seen["path"] = context["path"]
         seen["location"] = context["location"]
         seen["setup"] = context["setup"]
+        seen["daily"] = context["trends"]["daily"]
         return good_decision(context["price"])
 
+    repo = MemoryRepo()
     result = run_cycle(
         settings=Settings(trading_enabled=True, x_handles=()),
-        repo=MemoryRepo(),
+        repo=repo,
         factor=StubFactor(),
         now=datetime(2026, 10, 21, 13, 0, tzinfo=timezone.utc),
         trigger="schedule",
@@ -202,7 +205,12 @@ def test_context_names_the_path_location_and_setup():
     assert result.rejection_reason is None
     assert seen["path"] in {"up", "down", "mixed"}
     assert seen["location"] in {"at_support", "at_resistance", "middle", "unclear"}
-    assert seen["setup"] == entry_setup(seen["path"], seen["location"])
+    assert seen["setup"] == entry_setup(seen["path"], seen["location"], seen["daily"])
+    stored = repo.runs[-1]["sr_levels"]["context"]
+    assert stored["path"] == seen["path"]
+    assert stored["setup"] == seen["setup"]
+    assert stored["trends"]["daily"] == seen["daily"]
+    assert stored["confidence"] == 80
 
 
 def test_context_includes_balance_and_equity():
@@ -477,6 +485,98 @@ def test_cot_fetch_sends_a_browser_user_agent(monkeypatch):
     monkeypatch.setattr("ai_trader.cycle.httpx.get", fake_get)
     assert default_cot_fetch() is None
     assert "Mozilla" in seen["headers"]["User-Agent"]
+
+
+def test_repeat_alert_skips_the_model_when_the_book_is_flat():
+    series = bars()
+    repo = MemoryRepo()
+    calls = {"n": 0}
+    now = datetime(2026, 10, 21, 13, 0, tzinfo=timezone.utc)
+
+    def decide(settings, context, *, force, attempt):
+        calls["n"] += 1
+        return Decision(action="none", confidence=70, reasoning="flat")
+
+    kwargs = dict(
+        settings=Settings(trading_enabled=True, x_handles=()),
+        repo=repo,
+        now=now,
+        decide=decide,
+        cot_fetch=lambda: None,
+        candles=series,
+    )
+    first = run_cycle(factor=StubFactor(), trigger="schedule", **kwargs)
+    assert first.rejection_reason is None
+    assert calls["n"] == 1
+    second = run_cycle(factor=StubFactor(), trigger="alert", **kwargs)
+    assert second.rejection_reason == "alert_unchanged"
+    assert second.message == ""
+    assert calls["n"] == 1
+    assert len(repo.runs) == 1
+
+
+def test_alert_still_calls_the_model_when_a_position_is_open():
+    series = bars()
+    repo = MemoryRepo()
+    calls = {"n": 0}
+    now = datetime(2026, 10, 21, 13, 0, tzinfo=timezone.utc)
+
+    def decide(settings, context, *, force, attempt):
+        calls["n"] += 1
+        return good_decision(context["price"])
+
+    kwargs = dict(
+        settings=Settings(trading_enabled=True, x_handles=()),
+        repo=repo,
+        now=now,
+        decide=decide,
+        cot_fetch=lambda: None,
+        candles=series,
+    )
+    run_cycle(factor=StubFactor(), trigger="schedule", **kwargs)
+    assert repo.positions[0]["detail"]["initial_risk_usd"] == 4.0
+    run_cycle(factor=StubFactor(), trigger="alert", **kwargs)
+    assert calls["n"] == 2
+
+
+def test_cot_failure_is_not_retried_and_the_url_is_dropped():
+    import ai_trader.cycle as cycle_mod
+
+    cycle_mod._cot_block_until = None
+    request = httpx.Request("GET", "https://www.cftc.gov/dea/newcot/f_disagg.txt")
+    response = httpx.Response(403, request=request)
+    error = httpx.HTTPStatusError("no", request=request, response=response)
+    calls = {"n": 0}
+
+    def fetch():
+        calls["n"] += 1
+        raise error
+
+    leaked = _public_error("boom https://api.twelvedata.com/price?apikey=SECRET")
+    assert "SECRET" not in leaked
+    assert "[url]" in leaked
+
+    repo = MemoryRepo()
+    now = datetime(2026, 10, 21, 13, 0, tzinfo=timezone.utc)
+    try:
+        for _ in range(2):
+            run_cycle(
+                settings=Settings(trading_enabled=True, x_handles=()),
+                repo=repo,
+                factor=StubFactor(),
+                now=now,
+                trigger="schedule",
+                decide=lambda *args, **kwargs: Decision(action="none", confidence=70, reasoning="flat"),
+                cot_fetch=fetch,
+                candles=bars(),
+            )
+    finally:
+        cycle_mod._cot_block_until = None
+    assert calls["n"] == 1
+    notes = repo.runs[0]["notes"] or ""
+    assert "HTTP 403" in notes
+    assert "cftc.gov" not in notes
+    assert "cot_refresh_failed" not in (repo.runs[1].get("notes") or "")
 
 
 def test_disabled_pref_skips_the_model():

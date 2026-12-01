@@ -49,10 +49,13 @@ def test_path_follows_monthly_and_weekly():
 def test_price_just_under_resistance_is_a_short_not_the_middle():
     # 4017.35 under 4020.62, with support at 4005.45. H1 down does not cancel it.
     assert price_location(4017.35, 4005.45, 4020.62) == "at_resistance"
-    assert entry_setup("down", "at_resistance") == "sell"
+    assert entry_setup("down", "at_resistance", "down") == "sell"
+    assert entry_setup("down", "at_resistance", "flat") == "none"
+    assert entry_setup("down", "at_resistance", "up") == "none"
     assert price_location(4013.04, 4005.45, 4020.62) == "middle"
-    assert entry_setup("down", "middle") == "none"
-    assert entry_setup("down", "at_support") == "none"
+    assert entry_setup("down", "middle", "down") == "none"
+    assert entry_setup("down", "at_support", "down") == "none"
     assert price_location(4008.0, 4005.45, 4020.62) == "at_support"
-    assert entry_setup("up", "at_support") == "buy"
+    assert entry_setup("up", "at_support", "up") == "buy"
+    assert entry_setup("up", "at_support", "flat") == "none"
     assert price_location(4017.35, None, 4020.62) == "unclear"
