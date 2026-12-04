@@ -57,7 +57,7 @@ class Settings:
     factor_account_id: str = ""
     factor_mode: str = "http"
     trading_enabled: bool = True
-    label: str = "AI-GOLD-v1"
+    label: str = "AI-GOLD-v3"
     candle_symbol: str = "XAU/USD"
     broker_symbol: str = "XAUUSD"
     pref_kind: str = "ai_gold"
@@ -124,7 +124,7 @@ class Settings:
             factor_account_id=os.getenv("FACTOR_ACCOUNT_ID", "").strip(),
             factor_mode=(os.getenv("FACTOR_MODE", "http").strip().lower() or "http"),
             trading_enabled=_bool("TRADING_ENABLED", True),
-            label=os.getenv("AI_LABEL", "AI-GOLD-v1").strip() or "AI-GOLD-v1",
+            label=os.getenv("AI_LABEL", "AI-GOLD-v3").strip() or "AI-GOLD-v3",
             max_volume_lots=_float("MAX_VOLUME_LOTS", 0.01),
             max_open_positions=_int("MAX_OPEN_POSITIONS", 1),
             min_rr=_float("MIN_RR", 1.2),

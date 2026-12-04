@@ -12,7 +12,9 @@ path is the shared direction of monthly and weekly: up, down, or mixed. Daily, H
 
 location is at_support, at_resistance, middle, or unclear. at_support and at_resistance mean price is at that level. middle means it is not close to either level. Price sitting between the nearest support and resistance is normal. Do not call that the middle, and do not use it as the reason there is no path.
 
-setup is sell when path is down, the daily trend is down, and location is at_resistance. setup is buy when path is up, the daily trend is up, and location is at_support. Otherwise setup is none. Daily flat, or a daily trend against the path, is not a setup. H4 and H1 do not change the setup.
+setup is sell when the daily trend is down and location is at_resistance, and the path is down or mixed. setup is buy when the daily trend is up and location is at_support, and the path is up or mixed. Otherwise setup is none. Daily flat is not a setup. On a down path, a daily uptrend is not a sell. On an up path, a daily downtrend is not a buy. H4 and H1 do not change the setup.
+
+When the path is mixed, take_profit is the other side of the nearest support-to-resistance span. Do not aim at a distant trend level.
 
 When setup is buy or sell, the trade is allowed. Action none is still allowed. Stand aside when price is extended past the level or the stop would sit inside the noise. Prefer action "none" when setup is none.
 

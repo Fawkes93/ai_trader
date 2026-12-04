@@ -115,14 +115,14 @@ def price_location(
 
 
 def entry_setup(path: str, location: str, daily: str) -> str:
-    """Sell a down path into resistance only while the daily trend is down.
+    """Sell resistance while daily is down on a down or mixed path.
 
-    Buy an up path off support only while the daily trend is up. A flat or
-    opposite daily trend is not a setup. H4 and H1 do not gate it.
+    Buy support while daily is up on an up or mixed path. A flat daily is
+    not a setup. H4 and H1 do not gate it.
     """
-    if path == "down" and daily == "down" and location == "at_resistance":
+    if daily == "down" and location == "at_resistance" and path in {"down", "mixed"}:
         return "sell"
-    if path == "up" and daily == "up" and location == "at_support":
+    if daily == "up" and location == "at_support" and path in {"up", "mixed"}:
         return "buy"
     return "none"
 

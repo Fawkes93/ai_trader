@@ -76,7 +76,7 @@ def test_stub_cycle_logs_a_run_and_a_position():
     assert repo.runs[0]["final_decision"] == "market"
     assert len(repo.positions) == 1
     assert repo.positions[0]["broker_position_id"] == "stub-1"
-    assert factor.orders[0]["payload"]["label"] == "AI-GOLD-v1"
+    assert factor.orders[0]["payload"]["label"] == "AI-GOLD-v3"
     assert factor.orders[0]["payload"]["entry_price"] == price
     assert calls["n"] == 1
 

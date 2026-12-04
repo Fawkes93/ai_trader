@@ -1,8 +1,8 @@
-# AI Gold
+# AI Gold v3
 
 Python orchestrator for XAUUSD. It runs on this Mac, asks Grok for a decision, applies risk rules in code, and sends anything that passes to [Factor](https://factor.igrik.xyz). Factor is the only process that talks to cTrader.
 
-Trades are labeled `AI-GOLD-v1`. Reaktor orders stay on the Factor label and are ignored here.
+Trades are labeled `AI-GOLD-v3`. Reaktor orders stay on the Factor label and are ignored here. A position left over from `AI-GOLD-v1` is a different label, so this process does not manage it.
 
 `FACTOR_MODE` defaults to `http` and `TRADING_ENABLED` defaults to `true`. A cycle will send a real order request as soon as the account gate is on. Connect that cTrader account as **demo** before you enable the pref.
 
@@ -29,7 +29,9 @@ Management in this version is leave, close, and move stop to breakeven. Trail an
 
 The path is the shared direction of the monthly and weekly trends. Daily, 4-hour, and 1-hour do not vote. A trend is up when the latest close is above both the average of the last 10 closes and an older close: three weeks back on the weekly chart, two months back on the monthly chart. Both checks have to agree, or the label is flat. The average is the plain mean of those closes. The current week and the current month are included, and their close is the latest 15-minute candle in that bucket.
 
-A sell is allowed when the path is down, the daily trend is also down, and price is in the top third between the nearest support and resistance. A buy is allowed when the path is up, the daily trend is also up, and price is in the bottom third. A flat or opposite daily trend is not a setup. The 4-hour and 1-hour trends do not change it. Otherwise the setup is none.
+A sell is allowed when the daily trend is down and price is in the top third between the nearest support and resistance, on a down path or a mixed path. A buy is allowed when the daily trend is up and price is in the bottom third, on an up path or a mixed path. A flat daily trend is not a setup. On a down path, a daily uptrend is not a sell. On an up path, a daily downtrend is not a buy. The 4-hour and 1-hour trends do not change it. Otherwise the setup is none.
+
+When the path is mixed, the target is the other side of that nearest support-to-resistance span, not a distant trend level.
 
 The model may stand aside on a valid setup, for instance when price is already extended past the level. It should not stand aside only because recent cycles were flat, or because of the calendar or sentiment.
 
@@ -60,9 +62,9 @@ Factor still needs these routes. This repo only calls them:
 
 - `POST /api/ai/orders`
 - `POST /api/positions/manage`
-- `GET /api/positions?label=AI-GOLD-v1&account_id=`
+- `GET /api/positions?label=AI-GOLD-v3&account_id=`
 
-The order body matches the preparation notes, plus `account_id`. Factor should refuse the order unless that account has `ai_gold` enabled for `XAU/USD`, and it should refuse to modify a position whose label is not `AI-GOLD-v1`.
+The order body matches the preparation notes, plus `account_id`. Factor should refuse the order unless that account has `ai_gold` enabled for `XAU/USD`, and it should refuse to modify a position whose label is not `AI-GOLD-v3`.
 
 ## One year of candles
 
@@ -130,7 +132,7 @@ Commands:
 | `TRADING_ENABLED` | Default `true`. |
 | `MAX_VOLUME_LOTS`, `MAX_OPEN_POSITIONS`, `MIN_RR`, `MAX_DAILY_LOSS_USD` | Unused. Set min/max lots, max concurrent, min/max RR, and the daily loss cap on the AI trader alert in Factor. |
 | `MIN_CONFIDENCE` | Default `60`, still in code. Not applied to `/order`. |
-| `AI_LABEL` | Default `AI-GOLD-v1`. |
+| `AI_LABEL` | Default `AI-GOLD-v3`. |
 
 ## Tests
 
